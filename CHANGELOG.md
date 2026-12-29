@@ -21,9 +21,13 @@ limites em `instrucao_price_action.md`.
   de pregoes anteriores do mesmo contrato, faixa, rompimento e setups com
   gatilho/stop/alvo/rr. Alvo do setup de gap = maxima da barra 1 (escolha do
   usuario; o video de origem usa 50%). rr < 1 = descartado.
+- Saida da compra no fechamento do candle de pavio grande que toca o alvo;
+  depois, venda na rejeicao abaixo da VWAP com alvo na entrada da compra
+  (setup `virada_vwap`) e primeiro alvo em 50% da faixa (sai se for rejeitado ali).
 - `server_wdo.py`: recalcula a cada barra fechada, grava na tabela
   `price_action`, transmite por WS e expoe `GET /price_action`. Setup novo
   valido dispara leitura da IA na hora.
+- `.claude/skills/leitura-barra-a-barra/`: o mesmo metodo como skill de agente.
 - `agente_wdo.py`: metodo no `SYSTEM_PROMPT`; `MAX_OUTPUT_TOKENS` 320 -> 400.
 - `dashboard_wdo.html`: card PRICE ACTION e alertas.
 - Nao vota no `vies_mercado` ate ter acerto medido (`backtest_price_action.py`).

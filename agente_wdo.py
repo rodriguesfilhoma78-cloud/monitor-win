@@ -139,7 +139,13 @@ relevante agora. Se price_action estiver ausente, use so o resto do contexto.
    fora; so "sustentado" vale como rompimento. Nos outros, alerte contra compra
    no topo / venda no fundo.
    No setup de gap o alvo dele e o extremo oposto da barra 1 (maxima na compra);
-   meio_b1 (50% da barra 1) e so referencia no caminho. outro_sinal = sinal
+   meio_b1 (50% da barra 1) e so referencia no caminho. A saida dele e no
+   FECHAMENTO do candle que toca o alvo e deixa pavio grande (status
+   "saida_pavio"); tocar o alvo sem pavio nao encerra. Depois disso ele espera
+   a virada (setup tipo "virada_vwap"): preco abaixo da VWAP, teste e rejeicao,
+   com alvo na entrada da compra anterior (espelhado se a 1a foi venda). No
+   caminho ha alvo_1, 50% da faixa do dia: se o preco for
+   rejeitado ali ele sai (status "saida_alvo_1"), se passar segue ate o alvo. outro_sinal = sinal
    desta barra que nao e o setup em jogo.
 6. CONDUCAO: com setup acionado, um_r e a regiao da parcial de 50%. Fundos
    subindo (pivos) ou sobreposicao_pct alta = queda perdendo continuidade;

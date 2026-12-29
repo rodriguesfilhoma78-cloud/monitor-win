@@ -8,6 +8,19 @@ não é recomendação de investimento.
 > prompt condensado em `agente_wdo.py` (vale o de lá; o da seção 1 é a origem).
 > **Alvo do trader no setup de gap: máxima da barra 1** (mínima, na venda). O
 > vídeo usa 50% da barra 1, mantido como referência no caminho.
+>
+> **Método do trader (prevalece sobre o vídeo):**
+> 1. Compra na reação ao gap (barra 5 no exemplo).
+> 2. Sai no fechamento do candle que toca a máxima da barra 1 e deixa pavio
+>    grande (barra 31). "Pavio grande" = metade da barra ou mais.
+> 3. Venda abaixo da VWAP, na rejeição: a barra anterior já fechou abaixo, o
+>    preço testa a VWAP e fecha em baixa. Alvo = entrada da compra.
+> 4. Primeiro alvo da venda = 50% da faixa do dia (no exemplo, a região da
+>    barra 8). Se for rejeitado ali (uma barra fecha de volta), sai no
+>    fechamento; se passar, segue até a entrada da compra.
+>
+> O stop da venda (1 tick acima da barra de rejeição) e os limiares de pavio e
+> de teste da VWAP são escolhas do sistema, a confirmar com o trader.
 
 ## 1. Prompt (copiar para o agente)
 
@@ -140,4 +153,4 @@ Disponibilidade atual:
 
 1. Rodar `python backtest_price_action.py` no histórico real e calibrar limiares.
 2. Só com acerto medido, avaliar o voto no `vies_mercado`.
-3. Venda no rompimento falho do topo (barra 31): sem stop definido, só alerta.
+3. Confirmar com o trader o stop da venda abaixo da VWAP.

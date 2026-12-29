@@ -68,10 +68,11 @@ def test_barra_8_chega_a_50_da_barra_1():
     assert not _ate(7)["setup"]["atingiu_meio"]
 
 
-def test_barra_31_atinge_alvo_na_maxima_da_barra_1():
+def test_barra_31_sai_no_fechamento_do_candle_de_pavio():
     s = _ate(31)["setup"]
     assert _ate(30)["setup"]["status"] == "acionado"
-    assert (s["barra_sinal"], s["status"], s["barra_fim"]) == (5, "alvo", 31)
+    assert (s["barra_sinal"], s["status"], s["barra_fim"]) == (5, "saida_pavio", 31)
+    assert s["preco_saida"] == VIDEO[30]["c"]
 
 
 def test_barra_19_descartada_por_risco():
@@ -117,6 +118,12 @@ def test_extremo_entre_snapshots_entra_na_barra():
     assert pa.agregar_barras(ls)[0]["h"] == 13
 
 
+def test_vwap_da_barra_e_a_ultima_valida():
+    ls = [("09:00:02", 10, 10, 10, 1, 10.0), ("09:00:04", 10, 10, 10, 2, 11.0),
+          ("09:00:06", 10, 10, 10, 3, None)]
+    assert pa.agregar_barras(ls)[0]["vwap"] == 11.0
+
+
 def test_buraco_nao_interpola_e_marca_parcial():
     ls = _linhas(("09:03:00", 10, 12, 9, 1), ("09:04:58", 10, 12, 9, 2),
                  ("09:15:01", 11, 12, 9, 3), ("09:19:59", 11, 12, 9, 4))
@@ -136,6 +143,56 @@ def test_gap_fechado_no_mesmo_dia_nao_sobra():
 def test_gap_exige_barras_consecutivas():
     bs = [_b(1, 10, 11, 9, 11), _b(5, 11, 16, 11, 16), _b(6, 16, 18, 15, 17)]
     assert pa.achar_gaps(bs, "d") == []
+
+
+def _virada(*extra, vwap=5110.0):
+    """Barras 32+ ficticias, com VWAP, depois do pregao do video."""
+    bs = VIDEO + [{**_b(31 + i, *x), "vwap": vwap} for i, x in enumerate(extra, 1)]
+    return [s for s in pa.todos_setups(bs, GAP_73) if s["tipo"] == "virada_vwap"]
+
+
+CRUZA = (5130, 5131, 5100, 5102)       # perde a VWAP
+REJEITA = (5108, 5109, 5098, 5100)     # testa por baixo e fecha em baixa
+
+
+def test_virada_vende_na_rejeicao_da_vwap_com_alvo_na_entrada_da_compra():
+    compra = _ate(31)["setup"]
+    assert _virada(CRUZA) == []        # cruzar nao basta, precisa da rejeicao
+    s, = _virada(CRUZA, REJEITA)
+    assert (s["lado"], s["barra_sinal"], s["status"]) == ("venda", 33, "aguardando_gatilho")
+    assert (s["gatilho"], s["stop"]) == (5097.5, 5109.5)
+    assert s["alvo"] == compra["gatilho"] and not s["descartado"]
+    s, = _virada(CRUZA, REJEITA, (5099, 5100, 5030, 5035))
+    assert s["status"] == "alvo" and s["preco_saida"] == compra["gatilho"]
+
+
+def test_virada_primeiro_alvo_em_50_da_faixa():
+    s, = _virada(CRUZA, REJEITA)
+    assert s["alvo_1"] == (VIDEO[30]["h"] + VIDEO[3]["l"]) / 2 and 0 < s["rr_1"] < s["rr"]
+    # rejeitado ali: sai no fechamento
+    s, = _virada(CRUZA, REJEITA, (5099, 5100, 5083, 5095))
+    assert (s["status"], s["preco_saida"]) == ("saida_alvo_1", 5095)
+    # passou direto: continua buscando a entrada da compra
+    s, = _virada(CRUZA, REJEITA, (5099, 5100, 5080, 5082))
+    assert s["status"] == "acionado" and s["atingiu_alvo_1"]
+
+
+def test_virada_que_da_errado_antes_do_primeiro_alvo_sai_no_stop():
+    s, = _virada(CRUZA, REJEITA, (5099, 5100, 5095, 5099), (5099, 5112, 5098, 5111))
+    assert (s["status"], s["preco_saida"]) == ("stop", s["stop"])
+
+
+def test_virada_nao_arma_sem_teste_sem_vwap_ou_com_novo_topo():
+    assert _virada(CRUZA, (5090, 5092, 5080, 5082)) == []       # longe da VWAP
+    assert _virada(CRUZA, REJEITA, vwap=None) == []
+    assert _virada((5130, 5170, 5100, 5102), REJEITA) == []     # passou da barra 31
+
+
+def test_tocar_alvo_sem_pavio_nao_encerra():
+    s = pa._acompanhar(_setup(), [_b(6, 12, 21, 12, 21)], True)
+    assert s["status"] == "acionado" and s["atingiu_alvo"]
+    s = pa._acompanhar(_setup(), [_b(6, 12, 21, 12, 21), _b(7, 20, 26, 19, 20)], True)
+    assert (s["status"], s["preco_saida"]) == ("saida_pavio", 20)
 
 
 def _setup():

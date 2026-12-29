@@ -7,7 +7,8 @@
 
     python backtest_price_action.py [caminho_do_banco]
 
- Resultado em R (1R = risco inicial), saida unica no alvo ou no stop. NAO
+ Resultado em R (1R = risco inicial), saida unica (alvo, stop, fechamento do
+ candle de pavio grande ou rejeicao no alvo_1). NAO
  inclui custo, slippage nem a parcial de 50% em 1R, e um setup ainda aberto
  no fim do pregao sai no ultimo fechamento. Barra que toca stop e alvo
  conta como stop. Setups podem se sobrepor no tempo: isto mede o sinal,
@@ -27,13 +28,10 @@ DB_PATH = Path(__file__).parent / "wdo_history.db"
 
 def resultado_r(s: dict, ultimo: float):
     """None = nunca foi acionado."""
-    if s["status"] == "alvo":
-        return s["rr"]
-    if s["status"] == "stop":
-        return -1.0
-    if s["status"] == "acionado":
+    if s["status"] in ("alvo", "stop", "saida_pavio", "saida_alvo_1", "acionado"):
+        saida = ultimo if s["status"] == "acionado" else s["preco_saida"]
         d = 1 if s["lado"] == "compra" else -1
-        return (ultimo - s["gatilho"]) * d / abs(s["gatilho"] - s["stop"])
+        return (saida - s["gatilho"]) * d / abs(s["gatilho"] - s["stop"])
     return None
 
 

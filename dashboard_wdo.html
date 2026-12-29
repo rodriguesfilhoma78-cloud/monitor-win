@@ -700,7 +700,7 @@ function renderPriceAction(p){
   const dm = iso => iso.slice(8) + "/" + iso.slice(5,7);
   const s = p.setup, f = p.faixa, r = p.rompimento, rows = [];
   const STATUS = {aguardando_gatilho:"aguardando gatilho", acionado:"gatilho atingido",
-                  alvo:"alvo atingido", stop:"invalidado no stop",
+                  alvo:"alvo atingido", saida_pavio:"saída no pavio", saida_alvo_1:"saída no 1º alvo", stop:"invalidado no stop",
                   cancelado:"cancelado", expirado:"expirou"};
   let cls = "misto", txt = "◆ SEM SETUP";
   if(s && s.descartado){
@@ -713,10 +713,14 @@ function renderPriceAction(p){
   if(s){
     rows.push(linha("🎯 Gatilho", `sinal na barra ${s.barra_sinal}`, fmtPx(s.gatilho)));
     rows.push(linha("🛑 Invalidação", "além do extremo", fmtPx(s.stop), "down"));
-    rows.push(linha("🏁 Alvo", s.tipo==="gap" ? `${s.lado==="compra"?"máxima":"mínima"} da barra 1${s.meio_b1==null?"":" · 50% em "+fmtPx(s.meio_b1)+(s.atingiu_meio?" ✓":"")}` : "meio da faixa", fmtPx(s.alvo), "up"));
+    rows.push(linha("🏁 Alvo", s.tipo==="gap" ? `${s.lado==="compra"?"máxima":"mínima"} da barra 1${s.meio_b1==null?"":" · 50% em "+fmtPx(s.meio_b1)+(s.atingiu_meio?" ✓":"")}` : s.tipo==="virada_vwap" ? "entrada da operação anterior" : "meio da faixa", fmtPx(s.alvo), "up"));
+    if(s.alvo_1!=null) rows.push(linha("🚩 1º alvo", `50% da faixa · sai se rejeitado · r/r ${fmt2(s.rr_1)}${s.atingiu_alvo_1?" ✓":""}`, fmtPx(s.alvo_1), "up"));
     rows.push(linha("⚖ Retorno/risco", `1R em ${fmtPx(s.um_r)}${s.atingiu_1r?" ✓":""}`,
                     s.rr==null?"—":fmt2(s.rr), s.descartado?"down":"up"));
   }
+  if(s && (s.status==="saida_pavio" || s.status==="saida_alvo_1"))
+    rows.push(linha("🚪 Saída", `fechamento da barra ${s.barra_fim}, ${s.status==="saida_pavio"?"pavio grande":"rejeição no 1º alvo"}`, fmtPx(s.preco_saida)));
+  if(p.vwap!=null) rows.push(linha("〰 VWAP", "no fechamento da barra", fmtPx(p.vwap)));
   if(f) rows.push(linha("↕ Faixa", `${fmtPx(f.fundo)} – ${fmtPx(f.topo)} · meio ${fmtPx(f.meio)}`,
                         `${f.regiao} (${Math.round(f.posicao_pct)}%)`));
   if(r) rows.push(linha("⚡ Rompimento", `${esc(r.lado)} em ${fmtPx(r.nivel)}`, esc(r.status.replace("_"," "))));

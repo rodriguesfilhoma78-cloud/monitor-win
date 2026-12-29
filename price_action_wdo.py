@@ -35,6 +35,8 @@ JANELA_SINAL  = 3            # barras apos fechar o gap p/ surgir a de sinal
 VALIDADE      = 3            # barras apos o sinal p/ o gatilho ser acionado
 MIN_BARRAS_FAIXA = 8
 RR_MINIMO     = 1.0
+PAVIO_GRANDE  = 0.5          # pavio >= metade do tamanho da barra
+TOL_VWAP      = 0.25         # "testou a VWAP" = ate 25% da barra media
 DIAS_GAP      = 10           # dias corridos para tras na busca de gaps
 
 
@@ -55,7 +57,7 @@ def numero_barra(ts: str) -> Optional[int]:
 # BARRAS
 # ----------------------------------------------------------------
 def agregar_barras(linhas: Iterable[tuple], agora: Optional[str] = None) -> list[dict]:
-    """(ts, ultimo, maxima_dia, minima_dia, volume_dia) em ordem -> barras.
+    """(ts, ultimo, maxima_dia, minima_dia, volume_dia[, vwap]) -> barras.
 
     O numero da barra vem do relogio, entao um buraco do server aparece como
     numero faltando (nao interpola). Com `agora`, descarta a barra ainda em
@@ -64,7 +66,8 @@ def agregar_barras(linhas: Iterable[tuple], agora: Optional[str] = None) -> list
     """
     barras: dict[int, dict] = {}
     ant = None
-    for ts, ultimo, mx, mn, vol in linhas:
+    for ts, ultimo, mx, mn, vol, *resto in linhas:
+        vwap = resto[0] if resto else None
         if ultimo is None or not ts:
             continue
         n = numero_barra(ts)
@@ -87,10 +90,12 @@ def agregar_barras(linhas: Iterable[tuple], agora: Optional[str] = None) -> list
         if b is None:
             barras[n] = b = {"n": n, "o": ultimo, "h": hi, "l": lo, "c": ultimo,
                              "_ini": s, "_fim": s, "_v0": ant["v"] if ant else None,
-                             "_v1": vol}
+                             "_v1": vol, "vwap": vwap}
         else:
             b["h"], b["l"] = max(b["h"], hi), min(b["l"], lo)
             b["c"], b["_fim"], b["_v1"] = ultimo, s, vol
+            if vwap is not None:
+                b["vwap"] = vwap
         ant = {"s": s, "mx": mx, "mn": mn, "v": vol}
 
     limite = _seg(agora) if agora else None
@@ -224,17 +229,28 @@ def _montar_setup(tipo: str, lado: str, sinal: dict, extremo: float,
     rr = round(abs(alvo - gatilho) / risco, 2) if alvo is not None else None
     return {"tipo": tipo, "lado": lado, "barra_sinal": sinal["n"],
             "gatilho": gatilho, "stop": stop, "alvo": alvo, "meio_b1": meio,
-            "um_r": gatilho + d * risco, "rr": rr,
+            "alvo_1": None, "rr_1": None, "um_r": gatilho + d * risco, "rr": rr,
             "descartado": rr is None or rr < RR_MINIMO}
 
 
-def _acompanhar(s: dict, depois: list[dict]) -> dict:
+def _pavio_contra(b: dict, d: int) -> bool:
+    """Pavio grande na ponta do movimento (em cima, se comprado)."""
+    tam = b["h"] - b["l"]
+    pavio = (b["h"] - max(b["o"], b["c"])) if d > 0 else (min(b["o"], b["c"]) - b["l"])
+    return tam > 0 and pavio / tam >= PAVIO_GRANDE
+
+
+def _acompanhar(s: dict, depois: list[dict], sair_no_pavio: bool = False) -> dict:
     """Status do setup nas barras seguintes ao sinal.
+
+    sair_no_pavio: chegar ao alvo nao encerra; a saida e no FECHAMENTO da
+    primeira barra que toca o alvo e deixa pavio grande (regra do trader).
 
     Se a mesma barra toca stop e alvo, nao da pra saber a ordem: conta stop.
     """
     d = 1 if s["lado"] == "compra" else -1
-    acionado = atingiu_1r = atingiu_meio = False
+    acionado = atingiu_1r = atingiu_meio = atingiu_alvo = atingiu_1 = False
+    preco_saida = None
     status, barra_fim = "aguardando_gatilho", None
     for b in depois:
         favor, contra = (b["h"], b["l"]) if d > 0 else (b["l"], b["h"])
@@ -251,24 +267,37 @@ def _acompanhar(s: dict, depois: list[dict]) -> dict:
             else:
                 continue
         if bateu_stop:
-            status, barra_fim = "stop", b["n"]
+            status, barra_fim, preco_saida = "stop", b["n"], s["stop"]
             break
         if (favor - s["um_r"]) * d >= 0:
             atingiu_1r = True
         if s["meio_b1"] is not None and (favor - s["meio_b1"]) * d >= 0:
             atingiu_meio = True
         if s["alvo"] is not None and (favor - s["alvo"]) * d >= 0:
-            status, barra_fim = "alvo", b["n"]
-            break
+            atingiu_alvo = True
+            if not sair_no_pavio:
+                status, barra_fim, preco_saida = "alvo", b["n"], s["alvo"]
+                break
+            if _pavio_contra(b, d):
+                status, barra_fim, preco_saida = "saida_pavio", b["n"], b["c"]
+                break
+        if s["alvo_1"] is not None:
+            atingiu_1 = atingiu_1 or (favor - s["alvo_1"]) * d >= 0
+            if atingiu_1 and (b["c"] - s["alvo_1"]) * d < 0:
+                status, barra_fim, preco_saida = "saida_alvo_1", b["n"], b["c"]
+                break
     return {**s, "status": status, "atingiu_1r": atingiu_1r,
-            "atingiu_meio": atingiu_meio, "barra_fim": barra_fim}
+            "atingiu_meio": atingiu_meio, "atingiu_alvo": atingiu_alvo,
+            "atingiu_alvo_1": atingiu_1,
+            "preco_saida": preco_saida, "barra_fim": barra_fim}
 
 
 def _setups_gap(barras: list[dict], gaps: list[dict]) -> list[dict]:
     """Gap de pregao anterior fecha hoje + barra POSTERIOR reage contra.
 
     Alvo = extremo oposto da barra 1 (maxima na compra, minima na venda):
-    escolha do trader em 29/12/2026. O video usa 50% da barra 1, que fica
+    escolha do trader em 29/12/2026, com saida no fechamento do candle de
+    pavio grande que tocar essa regiao. O video usa 50% da barra 1, que fica
     como referencia no caminho (meio_b1).
     """
     b1 = barras[0] if barras and barras[0]["n"] == 1 and not barras[0]["parcial"] else None
@@ -289,9 +318,57 @@ def _setups_gap(barras: list[dict], gaps: list[dict]) -> list[dict]:
                 s = _montar_setup("gap", lado, b, ext, alvo, meio)
                 s["gap"] = {"dia": g["dia"], "barra": g["barra"], "de": g["de"]}
                 # dois gaps fechados juntos dao o mesmo sinal: conta 1 vez
-                saida[(lado, b["n"])] = _acompanhar(s, barras[j + 1:])
+                saida[(lado, b["n"])] = _acompanhar(s, barras[j + 1:], True)
                 break
     return list(saida.values())
+
+
+def _setups_virada(barras: list[dict], base: list[dict]) -> list[dict]:
+    """Depois da saida no pavio, a virada de mao (descrita p/ a venda):
+
+    o preco ja fecha abaixo da VWAP, volta para testa-la e a barra fecha em
+    baixa sem recupera-la. Alvo = entrada da compra anterior. No caminho fica
+    o alvo_1: 50% da faixa do dia ate a barra de sinal (no video, a regiao da
+    barra 8). Se o preco toca o alvo_1 e
+    uma barra fecha de volta, sai ali; senao segue ate o alvo. Stop = alem da
+    barra de rejeicao (padrao do sistema; o trader nao definiu). Novo topo
+    acima do candle de pavio anula a ideia.
+    """
+    saida = []
+    for orig in base:
+        if orig["status"] != "saida_pavio":
+            continue
+        d = -1 if orig["lado"] == "compra" else 1
+        k = next(i for i, b in enumerate(barras) if b["n"] == orig["barra_fim"])
+        media = sum(b["h"] - b["l"] for b in barras[:k + 1]) / (k + 1)
+        limite = barras[k]["h"] if d < 0 else barras[k]["l"]
+        for i in range(k + 1, len(barras)):
+            a, b = barras[i - 1], barras[i]
+            ponta = b["h"] if d < 0 else b["l"]
+            if (ponta - limite) * d < 0:
+                break
+            va, vb = a.get("vwap"), b.get("vwap")
+            if va is None or vb is None or i == k + 1:
+                continue
+            if ((a["c"] - va) * d > 0 and (b["c"] - vb) * d > 0
+                    and (b["c"] - b["o"]) * d > 0
+                    and (ponta - vb) * d <= TOL_VWAP * media):
+                s = _montar_setup("virada_vwap", "venda" if d < 0 else "compra",
+                                  b, ponta, orig["gatilho"])
+                ate = barras[:i + 1]
+                nivel_1 = (max(x["h"] for x in ate) + min(x["l"] for x in ate)) / 2
+                # so vale se estiver entre o gatilho e o alvo
+                if (s["alvo"] is not None
+                        and (nivel_1 - s["gatilho"]) * d > 0
+                        and (s["alvo"] - nivel_1) * d > 0):
+                    s["alvo_1"] = nivel_1
+                    s["rr_1"] = round(abs(nivel_1 - s["gatilho"])
+                                      / abs(s["gatilho"] - s["stop"]), 2)
+                s = _acompanhar(s, barras[i + 1:])
+                saida.append(s)
+                if s["status"] not in ("cancelado", "expirado"):
+                    break
+    return saida
 
 
 def _setups_extremo(barras: list[dict]) -> list[dict]:
@@ -315,7 +392,8 @@ def _setups_extremo(barras: list[dict]) -> list[dict]:
 
 
 def todos_setups(barras: list[dict], gaps: list[dict]) -> list[dict]:
-    return sorted(_setups_gap(barras, gaps) + _setups_extremo(barras),
+    de_gap = _setups_gap(barras, gaps)
+    return sorted(de_gap + _setups_virada(barras, de_gap) + _setups_extremo(barras),
                   key=lambda s: s["barra_sinal"])
 
 
@@ -396,6 +474,7 @@ def analisar(barras: list[dict], gaps: list[dict]) -> Optional[dict]:
     b1_ok = b1["n"] == 1 and not b1["parcial"]
     return {
         "ativo": "WDO", "timeframe": "5m", "barra_atual": u["n"],
+        "vwap": u.get("vwap"),
         "barra_1": ({k: b1[k] for k in "ohlc"} | {"meio": (b1["h"] + b1["l"]) / 2}
                     if b1_ok else None),
         "ultimas_barras": [{k: b[k] for k in ("n", "o", "h", "l", "c")}
@@ -475,7 +554,18 @@ def novidades(antes: Optional[dict], agora: dict) -> list[dict]:
                 add("setup_status", f"setup de {s['lado']} da barra {s['barra_sinal']}: "
                     + {"acionado": "gatilho atingido", "alvo": "alvo atingido",
                        "stop": "invalidado no stop", "cancelado": "cancelado antes do gatilho",
-                       "expirado": "expirou sem gatilho"}[s["status"]])
+                       "expirado": "expirou sem gatilho",
+                       "saida_alvo_1": "rejeicao no primeiro alvo, ponto de saida "
+                       + (f"no fechamento {_px(s['preco_saida'])}" if s["preco_saida"] else ""),
+                       "saida_pavio": "candle de pavio grande no alvo, ponto de saida "
+                       + (f"no fechamento {_px(s['preco_saida'])}" if s["preco_saida"] else "")
+                       }[s["status"]])
+            elif s["atingiu_alvo_1"] and not sa["atingiu_alvo_1"]:
+                add("setup_status", f"setup de {s['lado']} chegou ao primeiro alvo "
+                                    f"({_px(s['alvo_1'])}); observar rejeicao")
+            elif s["atingiu_alvo"] and not sa["atingiu_alvo"]:
+                add("setup_status", f"setup de {s['lado']} tocou o alvo ({_px(s['alvo'])}); "
+                                    "aguardando candle de pavio grande")
             if s["atingiu_1r"] and not sa["atingiu_1r"]:
                 add("setup_status", f"setup de {s['lado']} chegou a 1R ({_px(s['um_r'])}), "
                                     "regiao da parcial")
@@ -491,7 +581,7 @@ def novidades(antes: Optional[dict], agora: dict) -> list[dict]:
 def carregar_barras(con: sqlite3.Connection, dia: str,
                     agora: Optional[str] = None) -> list[dict]:
     return agregar_barras(con.execute(
-        "SELECT ts, ultimo, maxima, minima, volume FROM snapshots "
+        "SELECT ts, ultimo, maxima, minima, volume, vwap FROM snapshots "
         "WHERE dia=? ORDER BY ts, id", (dia,)), agora)
 
 
