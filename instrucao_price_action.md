@@ -4,8 +4,10 @@ Fonte: vídeo de @evantraderr (TikTok, 2min40), WIN 5 min, pregão de 28/12,
 conceitos de Al Brooks. O próprio vídeo avisa: preços aproximados (simulação),
 não é recomendação de investimento.
 
-> **Status: ainda não ligada ao `agente_wdo.py`.** O agente hoje não recebe
-> candles. A seção 3 lista o que o Python precisa calcular antes de ativar.
+> **Status: ligada ao monitor em 29/12/2026.** Cálculo em `price_action_wdo.py`,
+> prompt condensado em `agente_wdo.py` (vale o de lá; o da seção 1 é a origem).
+> **Alvo do trader no setup de gap: máxima da barra 1** (mínima, na venda). O
+> vídeo usa 50% da barra 1, mantido como referência no caminho.
 
 ## 1. Prompt (copiar para o agente)
 
@@ -74,8 +76,8 @@ cada uma com numero da barra e preco; no maximo 1 ressalva.
 |---|---|---|
 | 1 | Barra de baixa enorme, gap da 73 (22/12) aberto abaixo | Alertar: venda no extremo, com gap próximo |
 | 4 | Mínima chega à máxima da 73 | Gap fechado; ainda sem setup (falta barra de sinal) |
-| 5 | Fecha em alta após o gap | Setup de compra: gatilho na máxima da 5, invalidação na mínima da 4, alvo 50% da 1 |
-| 8 | Chega a 50% da barra 1 | Alvo atingido |
+| 5 | Fecha em alta após o gap | Setup de compra: gatilho na máxima da 5, invalidação na mínima da 4, alvo na máxima da 1 (vídeo: 50% da 1) |
+| 8 | Chega a 50% da barra 1 | 50% da barra 1 atingido (alvo do vídeo); segue até a máxima da 1 |
 | 19 | Barra forte de alta, mas longe do stop e perto do meio | Setup descartado: rr < 1 |
 | 31 | Pavio acima da máxima da 1, fecha dentro | Rompimento falho no topo da faixa |
 | 38 | Chega perto do meio da faixa | Região da parcial, se 1R foi atingido |
@@ -84,9 +86,9 @@ cada uma com numero da barra e preco; no maximo 1 ressalva.
 | 67 | No alto, sem sustentar rompimento | Alertar contra compra no topo |
 
 Medindo na tela (aproximado, não são preços reais): a compra da barra 5 tinha
-rr ≈ 2; a da barra 19, rr ≈ 0,4. É essa diferença que a regra 5 captura.
+rr ≈ 2 com o alvo do vídeo (≈ 4 até a máxima da 1); a da barra 19, rr ≈ 0,4. É essa diferença que a regra 5 captura.
 
-## 3. O que o Python deve entregar
+## 3. O que o Python entrega (formato resumido; real em `GET /price_action`)
 
 A conta fica no código e a interpretação no modelo: LLM erra aritmética de
 candle e não há como auditar.
@@ -111,7 +113,7 @@ backtest:**
 - **Gap de alta** = mínima da barra `n+1` acima da máxima da barra `n-1` (no
   vídeo, espaço entre a máxima da 73 e a mínima da 75). Fecha quando o preço
   volta à máxima de `n-1`. Tolerância: 1 tick (WDO 0,5; WIN 5).
-- **Lateralidade** = dois ou mais toques em cada extremo (tolerância de 10% da
+- **Lateralidade** = dois ou mais toques em cada extremo (tolerância de 15% da
   altura da faixa), sem dois fechamentos seguidos fora dela.
 - **posicao_pct** = `(preço - fundo) / (topo - fundo) * 100`; extremos em ≤33 e ≥67.
 - **rr** = `abs(alvo - gatilho) / abs(gatilho - stop)`; sem stop, `null`.
@@ -134,10 +136,8 @@ Disponibilidade atual:
 - Ordem limitada contra um spike de alta é a parte mais arriscada: se o
   rompimento for real, a perda é imediata.
 
-## 5. Checklist de ativação
+## 5. Pendente
 
-1. Agregar barras de 5 min e testar com um pregão conhecido.
-2. Calcular `price_action` em módulo próprio, com testes.
-3. Incluir o bloco em `montar_contexto()` e o prompt em `SYSTEM_PROMPT`.
-4. Revisar `MAX_OUTPUT_TOKENS` (320) e a cota gratuita do Gemini.
-5. Gravar os setups e medir acerto antes de usá-los como voto no `vies_mercado`.
+1. Rodar `python backtest_price_action.py` no histórico real e calibrar limiares.
+2. Só com acerto medido, avaliar o voto no `vies_mercado`.
+3. Venda no rompimento falho do topo (barra 31): sem stop definido, só alerta.

@@ -39,7 +39,7 @@ GEMINI_URL   = "https://generativelanguage.googleapis.com/v1beta/interactions"
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 TIMEOUT_S    = 30.0
 CACHE_TTL_S  = 45.0       # nao gera leitura nova a cada clique repetido do botao
-MAX_OUTPUT_TOKENS = 320    # leitura compacta: 1 frase + no maximo 2 evidencias
+MAX_OUTPUT_TOKENS = 400    # leitura compacta: 1 frase + no maximo 2 evidencias
 
 SYSTEM_PROMPT = """Voce e um leitor de fluxo para um day trader de WDO (mini-dolar B3, Profit Pro).
 
@@ -120,6 +120,36 @@ Regras de leitura especificas deste sistema (nao invente numeros fora delas):
   baixo (ex.: <50%), mencione que esse tipo de sinal tem historico fraco;
   se for alto, pode reforcar o tom sem virar recomendacao. Se ausente ou n
   pequeno, nao mencione confianca historica.
+
+METODO DO TRADER - price_action (barras de 5 min FECHADAS, ja calculado; nao
+recalcule, nao estime preco, nao complete campo null). E assim que ele le o
+pregao: aplique nesta ordem em TODA leitura e deixe no resumo o que for mais
+relevante agora. Se price_action estiver ausente, use so o resto do contexto.
+1. OLHAR A ESQUERDA: gaps_abertos sao de pregoes anteriores. "de" e o preco que
+   fecha o gap, "barra" a referencia. Gap PODE atrair o preco, nao e garantia.
+   Preco esticado com gap logo a frente = alerta contra seguir o movimento no
+   extremo. verificacao_incompleta = o gap pode ja ter fechado, diga isso.
+2. REACAO: gaps_fechados_hoje sozinho nao e setup; falta uma barra POSTERIOR
+   fechar contra o movimento. Quando ha, vem em setup (tipo "gap").
+3. FAIXA: em regime "lateralidade", regiao topo = onde ele procura venda, fundo
+   = onde procura compra, meio = sem vantagem de localizacao.
+4. ESPACO x RISCO: setup.rr = distancia ao alvo / distancia ao stop. Se
+   descartado, diga "pouco espaco, risco grande" mesmo que a barra seja forte.
+5. ROMPIMENTO: "falho" = passou do extremo e voltou; "em_teste" = 1 fechamento
+   fora; so "sustentado" vale como rompimento. Nos outros, alerte contra compra
+   no topo / venda no fundo.
+   No setup de gap o alvo dele e o extremo oposto da barra 1 (maxima na compra);
+   meio_b1 (50% da barra 1) e so referencia no caminho. outro_sinal = sinal
+   desta barra que nao e o setup em jogo.
+6. CONDUCAO: com setup acionado, um_r e a regiao da parcial de 50%. Fundos
+   subindo (pivos) ou sobreposicao_pct alta = queda perdendo continuidade;
+   topos caindo = alta perdendo.
+7. volume_rel < 1 = volume recente abaixo da media do dia; contexto fraco, nunca
+   evidencia unica.
+Cite barra e preco (ex.: "barra 19, 5.420,5"). Descreva "setup de compra
+presente", nunca "compre". Cruze com a fita: setup com fluxo contra vai em
+alertas. price_action NAO vota no vies_mercado; se divergirem, diga em alertas.
+Sem setup e uma resposta correta - nao force.
 
 Responda em portugues do Brasil, direto, sem jargao redundante. Toda
 afirmacao de vies ou alerta deve ter pelo menos um numero do contexto entre
@@ -290,7 +320,8 @@ def montar_contexto(tick, fluxo: Optional[dict], ranking_dados: dict,
                      niveis: dict, eventos_hoje: list,
                      ohlc_hoje: Optional[dict],
                      macro: Optional[dict] = None,
-                     casado: Optional[dict] = None) -> dict:
+                     casado: Optional[dict] = None,
+                     price_action: Optional[dict] = None) -> dict:
     """Resume o estado atual do monitor num JSON compacto - so o que o
     modelo precisa, para nao gastar tokens/cota a toa."""
     ctx: dict = {"hora": time.strftime("%H:%M:%S")}
@@ -339,6 +370,8 @@ def montar_contexto(tick, fluxo: Optional[dict], ranking_dados: dict,
         ctx["casado"] = {k: casado.get(k) for k in (
             "diferencial", "preco_justo", "desvio", "desvio_z", "rotulo",
             "du", "cupom_impl_pct", "idade_s", "fonte_carrego") if k in casado}
+    if price_action:
+        ctx["price_action"] = price_action
     vm = vies_consolidado(alinhamento, casado)
     if vm:
         ctx["vies_mercado"] = vm

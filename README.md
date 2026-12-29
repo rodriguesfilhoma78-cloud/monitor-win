@@ -84,6 +84,8 @@ paralelo com o Monitor WIN (porta **8001**) e com o sistema antigo
 Dolar monitor\
 ├── server_wdo.py        # Servidor FastAPI + WebSocket + API de níveis (porta 8003)
 ├── agente_wdo.py         # Leitura de fluxo por IA (Gemini)
+├── price_action_wdo.py   # Leitura barra a barra de 5 min (gap, faixa, risco)
+├── backtest_price_action.py # Mede o acerto dos setups no histórico
 ├── dashboard_wdo.html    # Dashboard (servido pelo próprio server em /)
 ├── niveis.json           # Níveis do dia (editável — sem reiniciar o server)
 ├── ExportarWDO.bas       # Módulo VBA para o Excel (exporta dados_wdo.csv)

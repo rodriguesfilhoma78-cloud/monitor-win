@@ -11,6 +11,23 @@ Histórico do que foi feito, mais recente primeiro.
 Notas de sessão detalhadas: `Sessão 2026-08-24 — Criação do Monitor WDO.md`
 na pasta `Day trade` (vault Obsidian).
 
+## 2026-12-29 — Price action barra a barra (5 min)
+
+A pedido do usuario, o metodo de leitura que ele usa (gap a esquerda, reacao,
+lateralidade, espaco x risco) virou calculo + instrucao do agente. Regras e
+limites em `instrucao_price_action.md`.
+
+- `price_action_wdo.py` (novo): barras de 5 min a partir de `snapshots`, gaps
+  de pregoes anteriores do mesmo contrato, faixa, rompimento e setups com
+  gatilho/stop/alvo/rr. Alvo do setup de gap = maxima da barra 1 (escolha do
+  usuario; o video de origem usa 50%). rr < 1 = descartado.
+- `server_wdo.py`: recalcula a cada barra fechada, grava na tabela
+  `price_action`, transmite por WS e expoe `GET /price_action`. Setup novo
+  valido dispara leitura da IA na hora.
+- `agente_wdo.py`: metodo no `SYSTEM_PROMPT`; `MAX_OUTPUT_TOKENS` 320 -> 400.
+- `dashboard_wdo.html`: card PRICE ACTION e alertas.
+- Nao vota no `vies_mercado` ate ter acerto medido (`backtest_price_action.py`).
+
 ## 2026-09-22 — Mini Indice (WIN) passa a usar preco real via RTD/Excel
 
 A pedido do usuario, trocado o proxy `^BVSP` (Ibovespa a vista, Yahoo) pelo

@@ -53,6 +53,7 @@ if sys.platform == "win32":
 
 import agente_wdo     # leitura de fluxo por IA (Google Gemini) - consumidor, nao fonte
 import casado_wdo     # preco justo do WDO vs dolar a vista (o "casado")
+import price_action_wdo   # leitura barra a barra de 5 min (gap, faixa, risco)
 
 # ----------------------------------------------------------------
 # CONFIGURACAO
@@ -1186,6 +1187,12 @@ class SnapshotDB:
                     con.execute(f"ALTER TABLE macro_snapshots ADD COLUMN {col} REAL")
                 except sqlite3.OperationalError:
                     pass                     # coluna ja existe
+            # Price action por barra de 5 min fechada (price_action_wdo.py)
+            con.execute("""
+                CREATE TABLE IF NOT EXISTS price_action (
+                    dia TEXT, barra INTEGER, ts TEXT, dados TEXT,
+                    PRIMARY KEY (dia, barra)
+                )""")
             # snapshots antigos nao tinham a coluna de data
             try:
                 con.execute("ALTER TABLE snapshots ADD COLUMN dia TEXT")
@@ -1530,6 +1537,22 @@ class SnapshotDB:
             "n": base, "acerto_pct": round(100 * acertos / base, 1),
             "amostra_total": len(linhas),
         }
+
+    def price_action_sync(self, dia: str, agora: str,
+                          gaps: Optional[list]) -> tuple[Optional[dict], list]:
+        """Le as barras fechadas do dia, analisa e persiste. Devolve tambem os
+        gaps anteriores, que so precisam ser calculados 1x por pregao."""
+        with sqlite3.connect(self.path) as con:
+            if gaps is None:
+                gaps = price_action_wdo.gaps_anteriores(con, dia)
+            pa = price_action_wdo.analisar(
+                price_action_wdo.carregar_barras(con, dia, agora), gaps)
+            if pa:
+                pa["ts"] = agora
+                con.execute("INSERT OR REPLACE INTO price_action VALUES (?,?,?,?)",
+                            (dia, pa["barra_atual"], agora,
+                             json.dumps(pa, ensure_ascii=False)))
+        return pa, gaps
 
     def save_macro_sync(self, brent: Optional[dict], dxy: Optional[dict],
                         ouro: Optional[dict], juros_us: Optional[dict],
@@ -1924,6 +1947,9 @@ last_macro: Optional[dict] = None
 last_casado: Optional[dict] = None
 last_plano_ativacao: Optional[dict] = None
 last_fluxo: Optional[dict] = None
+last_price_action: Optional[dict] = None
+# controle do price action: pregao, barra em formacao e gaps anteriores
+_pa_estado: dict = {"dia": None, "barra": None, "gaps": None}
 _leitura_auto_em_andamento = False   # evita empilhar chamadas ao Gemini
 # CASADO: calibracao do carrego (recalculada 1x/dia) + diferencial de
 # abertura do dia (fallback enquanto nao ha calibracao suficiente).
@@ -2002,6 +2028,45 @@ def refinar_niveis_com_fec(fec: float) -> Optional[dict]:
     return novo
 
 
+async def atualizar_price_action(tick: Tick):
+    """Recalcula a leitura barra a barra quando uma barra de 5 min fecha.
+
+    Alerta o que mudou e, se surgiu setup que passou no filtro de risco, pede
+    uma leitura da IA na hora (sem esperar a periodica de 15 min).
+    """
+    global last_price_action
+    hoje = date.today().isoformat()
+    if _pa_estado["dia"] != hoje:
+        _pa_estado.update(dia=hoje, barra=None, gaps=None)
+        last_price_action = None
+    barra = price_action_wdo.numero_barra(tick.timestamp)
+    if barra is None and _pa_estado["barra"] is None:
+        # fora do pregao: so calcula se o server subiu depois do fechamento
+        if tick.timestamp < "09:00:00":
+            return
+        barra = 0
+    barra = barra or 0
+    if barra == _pa_estado["barra"]:
+        return
+    _pa_estado["barra"] = barra       # antes do calculo: erro nao vira loop
+    try:
+        pa, _pa_estado["gaps"] = await asyncio.get_running_loop().run_in_executor(
+            None, db.price_action_sync, hoje, tick.timestamp, _pa_estado["gaps"])
+        if not pa:
+            return
+        avisos = price_action_wdo.novidades(last_price_action, pa)
+        last_price_action = pa
+        await manager.broadcast({"evento": "price_action", **pa, "avisos": avisos})
+        for a in avisos:
+            print(f"[WDO] PA {a['msg']}")
+        novo_setup = next((a for a in avisos if a["tipo"] == "setup"), None)
+        if novo_setup:
+            asyncio.create_task(gerar_leitura_automatica(
+                {"tipo": "price_action", "msg": novo_setup["msg"]}))
+    except Exception as e:
+        print(f"[WDO] Falha no price action (seguindo): {type(e).__name__}: {e}")
+
+
 async def market_loop():
     """Loop principal: le CSV -> confluencia -> broadcast -> snapshot."""
     global last_tick, last_plano_ativacao, last_fluxo
@@ -2054,6 +2119,7 @@ async def market_loop():
                     last_snapshot = now
                     # NAO bloqueia o event loop (corrige debito do server_v2)
                     await loop.run_in_executor(None, db.save_sync, tick)
+                    await atualizar_price_action(tick)
                     # Hora real de ativacao do gatilho do plano (dos snapshots).
                     zona = (levels.load().get("zona_decisiva") or {})
                     ativ = await loop.run_in_executor(
@@ -2346,7 +2412,7 @@ async def _contexto_leitura_atual() -> dict:
          "corretoras_janela": ranking.ranking_janela(),
          "ciclos_perdidos": ranking.negocios_perdidos},
         levels.load(), hist.get("eventos") or [], hist.get("ohlc"),
-        macro=last_macro, casado=last_casado)
+        macro=last_macro, casado=last_casado, price_action=last_price_action)
     vm = ctx.get("vies_mercado")
     if vm and vm.get("vies") in ("compra", "venda") and (vm.get("forca") or 0) >= 2:
         try:
@@ -2412,7 +2478,8 @@ async def gerar_leitura_automatica(gatilho: dict):
         contexto = await _contexto_leitura_atual()
         loop = asyncio.get_running_loop()
         leitura = await loop.run_in_executor(
-            None, agente_wdo.gerar_leitura, contexto, False)   # respeita o cache de 45s
+            None, agente_wdo.gerar_leitura, contexto,
+            gatilho.get("tipo") == "price_action")   # setup novo fura o cache de 45s
         leitura["gatilho"] = gatilho
         leitura["vies_mercado"] = contexto.get("vies_mercado")
         await manager.broadcast({"evento": "leitura_auto", **leitura})
@@ -2459,6 +2526,13 @@ async def get_casado():
     if last_casado is None:
         return {"status": "aguardando dados (WDO + dolar a vista)"}
     return last_casado
+
+
+@app.get("/price_action")
+async def get_price_action():
+    """Leitura barra a barra (5 min, so barras fechadas): gaps, faixa,
+    rompimento, setup e risco. Ver instrucao_price_action.md."""
+    return last_price_action or {"status": "aguardando a primeira barra fechada"}
 
 
 @app.post("/operacao")
@@ -2510,6 +2584,8 @@ async def ws_endpoint(ws: WebSocket):
         await ws.send_json(asdict(last_tick))
     if last_macro:
         await ws.send_json(last_macro)
+    if last_price_action:
+        await ws.send_json({"evento": "price_action", **last_price_action})
     if last_plano_ativacao:
         await ws.send_json({"evento": "plano_ativacao", **last_plano_ativacao})
     try:

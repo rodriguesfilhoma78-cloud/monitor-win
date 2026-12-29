@@ -222,6 +222,11 @@
       <div id="casadoRows"><div class="dist"><span class="flat">Aguardando dados…</span></div></div>
     </div>
     <div class="card">
+      <h3>PRICE ACTION — BARRAS DE 5 MIN</h3>
+      <div id="paBanner"></div>
+      <div id="paRows"><div class="dist"><span class="flat">Aguardando a primeira barra fechada…</span></div></div>
+    </div>
+    <div class="card">
       <h3>DISTÂNCIA AOS NÍVEIS</h3>
       <div id="distList"><div class="dist"><span class="flat">—</span></div></div>
     </div>
@@ -687,6 +692,44 @@ function renderCasado(){
   el.innerHTML = rows.join("") + cupom;
 }
 
+/* ============ PRICE ACTION (gap, faixa e risco em barras de 5 min) ============ */
+function renderPriceAction(p){
+  if(!p || p.barra_atual == null) return;
+  const linha = (nome, sub, val, cls="flat") =>
+    `<div class="macro-row"><span class="nome">${nome}<small>${sub}</small></span><b class="${cls}">${val}</b></div>`;
+  const dm = iso => iso.slice(8) + "/" + iso.slice(5,7);
+  const s = p.setup, f = p.faixa, r = p.rompimento, rows = [];
+  const STATUS = {aguardando_gatilho:"aguardando gatilho", acionado:"gatilho atingido",
+                  alvo:"alvo atingido", stop:"invalidado no stop",
+                  cancelado:"cancelado", expirado:"expirou"};
+  let cls = "misto", txt = "◆ SEM SETUP";
+  if(s && s.descartado){
+    txt = `✖ SINAL DE ${s.lado.toUpperCase()} DESCARTADO — pouco espaço, risco grande`;
+  }else if(s){
+    cls = s.lado==="compra" ? "fav" : "contra";
+    txt = `${s.lado==="compra"?"▲":"▼"} SETUP DE ${s.lado.toUpperCase()} — ${STATUS[s.status]||esc(s.status)}`;
+  }
+  $("paBanner").innerHTML = `<div class="align-banner ${cls}">${txt}<br>barra ${p.barra_atual} · ${esc(p.regime)}</div>`;
+  if(s){
+    rows.push(linha("🎯 Gatilho", `sinal na barra ${s.barra_sinal}`, fmtPx(s.gatilho)));
+    rows.push(linha("🛑 Invalidação", "além do extremo", fmtPx(s.stop), "down"));
+    rows.push(linha("🏁 Alvo", s.tipo==="gap" ? `${s.lado==="compra"?"máxima":"mínima"} da barra 1${s.meio_b1==null?"":" · 50% em "+fmtPx(s.meio_b1)+(s.atingiu_meio?" ✓":"")}` : "meio da faixa", fmtPx(s.alvo), "up"));
+    rows.push(linha("⚖ Retorno/risco", `1R em ${fmtPx(s.um_r)}${s.atingiu_1r?" ✓":""}`,
+                    s.rr==null?"—":fmt2(s.rr), s.descartado?"down":"up"));
+  }
+  if(f) rows.push(linha("↕ Faixa", `${fmtPx(f.fundo)} – ${fmtPx(f.topo)} · meio ${fmtPx(f.meio)}`,
+                        `${f.regiao} (${Math.round(f.posicao_pct)}%)`));
+  if(r) rows.push(linha("⚡ Rompimento", `${esc(r.lado)} em ${fmtPx(r.nivel)}`, esc(r.status.replace("_"," "))));
+  (p.gaps_abertos||[]).forEach(g => rows.push(linha("◻ Gap aberto",
+    `barra ${g.barra} de ${dm(g.dia)}${g.verificacao_incompleta?" · ⚠ cobertura incompleta":""}`, fmtPx(g.de))));
+  (p.gaps_fechados_hoje||[]).forEach(g => rows.push(linha("◼ Gap fechado",
+    `barra ${g.barra} de ${dm(g.dia)}, fechado na ${g.fechado_na_barra}`, fmtPx(g.de))));
+  if(p.barras_faltando || p.barras_parciais)
+    rows.push(linha("⚠ Cobertura", "server fora do ar em parte do pregão",
+                    `${p.barras_faltando} faltando · ${p.barras_parciais} parciais`, "down"));
+  $("paRows").innerHTML = rows.join("") || `<div class="dist"><span class="flat">Faixa ainda em formação.</span></div>`;
+}
+
 async function loadMacroInicial(){
   try{
     const r = await fetch(API + "/macro");
@@ -765,10 +808,18 @@ function onTick(data){
     beep(300);                                      // beep grave de aviso
     return;
   }
+  if(data.evento === "price_action"){
+    renderPriceAction(data);
+    (data.avisos||[]).forEach(a => pushAlert("🕯 " + a.msg, a.tipo==="setup" ? "conf" : "dive"));
+    if((data.avisos||[]).some(a => a.tipo==="setup")) beep(990);
+    return;
+  }
   if(data.evento === "leitura_auto"){
     renderLeitura(data);
     // Alerta so na confluencia; a periodica (a cada ~3 min) atualiza em silencio
     // para nao virar spam no feed de alertas.
+    if(data.gatilho && data.gatilho.tipo === "price_action")
+      pushAlert("🤖 Leitura automática atualizada (price action)", "conf");
     if(data.gatilho && data.gatilho.nivel != null)
       pushAlert("🤖 Leitura automática atualizada (confluência)", "conf");
     return;
@@ -873,6 +924,7 @@ function renderLeitura(d){
   if(d.gatilho){
     origem = d.gatilho.nivel != null
       ? " · automática (confluência "+fmtPx(d.gatilho.nivel)+")"
+      : d.gatilho.tipo === "price_action" ? " · automática (price action)"
       : " · automática (periódica)";
   }
   $("leituraInfo").textContent = `gerado ${d.gerado_em||"—"}${d.cache?" (cache)":""}${origem}`;
